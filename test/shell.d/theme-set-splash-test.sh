@@ -16,6 +16,8 @@ mkdir -p "$test_tmp/bin" "$test_tmp/home/.local/state/omarchy/current/theme"
 colors_file="$test_tmp/home/.local/state/omarchy/current/theme/colors.toml"
 system_copy="$test_tmp/system-colors"
 call_log="$test_tmp/splash-colors.log"
+plymouthd_conf="$test_tmp/plymouthd.conf"
+printf '[Daemon]\nTheme=omarchy\n' >"$plymouthd_conf"
 
 cat >"$test_tmp/bin/omarchy-theme-set-splash-colors" <<'SH'
 #!/bin/bash
@@ -39,6 +41,7 @@ run_set_splash() {
   HOME="$test_tmp/home" \
     PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
     OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+    OMARCHY_PLYMOUTHD_CONF="$plymouthd_conf" \
     TEST_CALL_LOG="$call_log" \
     "$ROOT/bin/omarchy-theme-set-splash"
 }
@@ -164,6 +167,7 @@ rm -f "$test_tmp/shutdown.png"
 HOME="$test_tmp/home" \
   PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
   OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+  OMARCHY_PLYMOUTHD_CONF="$plymouthd_conf" \
   TEST_CALL_LOG="$call_log" \
   "$ROOT/bin/omarchy-theme-set-splash"
 assert_args "matching system colors without shutdown.png still call omarchy-theme-set-splash-colors" "1a1b26 c0caf5 a8cd76 f7768e"
@@ -174,9 +178,99 @@ touch "$test_tmp/shutdown.png"
 HOME="$test_tmp/home" \
   PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
   OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+  OMARCHY_PLYMOUTHD_CONF="$plymouthd_conf" \
   TEST_CALL_LOG="$call_log" \
   "$ROOT/bin/omarchy-theme-set-splash"
 assert_args "matching system colors and shutdown.png skip calling omarchy-theme-set-splash-colors" ""
+
+# Plymouth Theme= other than omarchy still recolors the boot splash and login
+# screen. These stub-writer checks assert the helper still hands colors to
+# omarchy-theme-set-splash-colors; the real writer test below covers shutdown.png.
+assert_custom_theme_run() {
+  local description=$1 conf=$2
+  cp "$ROOT/themes/tokyo-night/colors.toml" "$colors_file"
+  rm -f "$system_copy"
+  : >"$call_log"
+  HOME="$test_tmp/home" \
+    PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
+    OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+    OMARCHY_PLYMOUTHD_CONF="$conf" \
+    TEST_CALL_LOG="$call_log" \
+    "$ROOT/bin/omarchy-theme-set-splash" || fail "$description" "omarchy-theme-set-splash exited $?"
+  assert_args "$description" "1a1b26 c0caf5 a8cd76 f7768e"
+}
+
+printf '[Daemon]\nTheme=cyberpunk-shutdown\n' >"$test_tmp/plymouth-custom.conf"
+assert_custom_theme_run "custom Plymouth Theme=cyberpunk-shutdown still updates splash colors" "$test_tmp/plymouth-custom.conf"
+
+printf '# generated\n[Daemon]\nShowDelay=0\nTheme = cyberpunk-shutdown\nDeviceScale=1\n' >"$test_tmp/plymouth-custom-spaced.conf"
+assert_custom_theme_run "custom Plymouth theme with whitespace, comments, and other Daemon keys still updates splash colors" "$test_tmp/plymouth-custom-spaced.conf"
+
+printf '[ Daemon ]\nTheme=cyberpunk-shutdown\n' >"$test_tmp/plymouth-custom-section.conf"
+assert_custom_theme_run "custom Plymouth theme with spaced [Daemon] still updates splash colors" "$test_tmp/plymouth-custom-section.conf"
+
+printf '[Daemon]\n# Theme=omarchy\nTheme=cyberpunk-shutdown\n' >"$test_tmp/plymouth-custom-commented.conf"
+assert_custom_theme_run "commented Theme=omarchy does not hide a custom Plymouth theme" "$test_tmp/plymouth-custom-commented.conf"
+
+# Matching colors skip the writer even when shutdown.png is absent, because a
+# custom Plymouth theme does not use Omarchy's icon.
+printf 'background=#1a1b26\nforeground=#c0caf5\naccent=#a8cd76\nerror=#f7768e\n' >"$system_copy"
+rm -f "$test_tmp/shutdown.png"
+: >"$call_log"
+HOME="$test_tmp/home" \
+  PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
+  OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+  OMARCHY_PLYMOUTHD_CONF="$test_tmp/plymouth-custom.conf" \
+  TEST_CALL_LOG="$call_log" \
+  "$ROOT/bin/omarchy-theme-set-splash" || fail "custom Plymouth theme with matching colors exits 0"
+assert_args "custom Plymouth theme skips the writer when colors already match" ""
+
+# Repeated runs stay successful: the first writes colors, the second skips.
+assert_custom_theme_run "first custom Plymouth theme run updates splash colors" "$test_tmp/plymouth-custom.conf"
+printf 'background=#1a1b26\nforeground=#c0caf5\naccent=#a8cd76\nerror=#f7768e\n' >"$system_copy"
+: >"$call_log"
+HOME="$test_tmp/home" \
+  PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
+  OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+  OMARCHY_PLYMOUTHD_CONF="$test_tmp/plymouth-custom.conf" \
+  TEST_CALL_LOG="$call_log" \
+  "$ROOT/bin/omarchy-theme-set-splash" || fail "repeated custom Plymouth theme run exits 0"
+assert_args "repeated custom Plymouth theme run skips the writer once colors match" ""
+pass "custom Plymouth theme runs are idempotent"
+
+# Missing plymouthd.conf or Theme= keeps writing Omarchy's shutdown icon.
+missing_conf="$test_tmp/missing-plymouthd.conf"
+rm -f "$missing_conf" "$test_tmp/shutdown.png"
+cp "$ROOT/themes/tokyo-night/colors.toml" "$colors_file"
+run_set_splash_with_conf() {
+  local conf=$1
+  : >"$call_log"
+  rm -f "$system_copy"
+  HOME="$test_tmp/home" \
+    PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
+    OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+    OMARCHY_PLYMOUTHD_CONF="$conf" \
+    TEST_CALL_LOG="$call_log" \
+    "$ROOT/bin/omarchy-theme-set-splash"
+}
+run_set_splash_with_conf "$missing_conf"
+assert_args "missing plymouthd.conf still updates Omarchy splash assets" "1a1b26 c0caf5 a8cd76 f7768e"
+
+printf '[Daemon]\nShowDelay=0\n' >"$test_tmp/plymouth-no-theme.conf"
+run_set_splash_with_conf "$test_tmp/plymouth-no-theme.conf"
+assert_args "plymouthd.conf without Theme= still updates Omarchy splash assets" "1a1b26 c0caf5 a8cd76 f7768e"
+
+printf '[Daemon]\nTheme=omarchy\n' >"$plymouthd_conf"
+printf 'background=#1a1b26\nforeground=#c0caf5\naccent=#a8cd76\nerror=#f7768e\n' >"$system_copy"
+rm -f "$test_tmp/shutdown.png"
+: >"$call_log"
+HOME="$test_tmp/home" \
+  PATH="$test_tmp/bin:$ROOT/bin:$PATH" \
+  OMARCHY_SPLASH_COLORS_PATH="$system_copy" \
+  OMARCHY_PLYMOUTHD_CONF="$missing_conf" \
+  TEST_CALL_LOG="$call_log" \
+  "$ROOT/bin/omarchy-theme-set-splash"
+assert_args "missing plymouthd.conf still writes shutdown.png when it is absent" "1a1b26 c0caf5 a8cd76 f7768e"
 
 # Direct tests of omarchy-theme-set-splash-icon.
 icon_amber="$test_tmp/amber.png"
@@ -358,6 +452,68 @@ EOF
     [[ -z $(find "$ns_dir" -maxdepth 1 -name '.shutdown.png.*') ]] || fail "failed icon render removes its staged temp file"
     grep -q '^# ' "$ns_dir/colors" || fail "failed icon render adds a retry comment to colors"
     pass "failed icon render returns non-zero, cleans up staged temp file, and marks colors for retry"
+
+    # Restore the icon renderer, then prove a custom Plymouth theme updates
+    # colors without rewriting a locked shutdown.png.
+    if [[ -f /etc/plymouth/plymouthd.conf ]]; then
+      rm -f "$ns_bin/omarchy-theme-set-splash-icon"
+      ln -s "$ROOT/bin/omarchy-theme-set-splash-icon" "$ns_bin/omarchy-theme-set-splash-icon"
+      printf 'custom-shutdown-icon' >"$ns_dir/shutdown.png"
+      chmod 0644 "$ns_dir/shutdown.png"
+      custom_plymouthd="$test_tmp/custom-plymouthd.conf"
+      printf '[Daemon]\nTheme = cyberpunk-shutdown\nShowDelay=0\n' >"$custom_plymouthd"
+
+      run_in_ns_with_plymouth() {
+        local bg=$1 fg=$2 accent=$3 err=$4 conf=$5
+        local -a unshare_cmd=(unshare --mount)
+        if (( EUID != 0 )); then
+          unshare_cmd=(unshare --user --map-root-user --mount)
+        fi
+        "${unshare_cmd[@]}" bash -euo pipefail -c '
+          mount --bind "$6" /etc/plymouth/plymouthd.conf
+          mount --bind "$1" /var/lib/omarchy/login
+          mount --bind "$2" "$3"
+          mount --bind "$4" /usr/local/bin
+          "$5" "$7" "$8" "$9" "${10}"
+        ' _ "$ns_dir" "$ns_boot" "$ns_esp" "$ns_bin" "$ROOT/bin/omarchy-theme-set-splash-colors" "$conf" "$bg" "$fg" "$accent" "$err"
+      }
+
+      run_in_ns_with_plymouth 1a1b26 c0caf5 e68e0d f7768e "$custom_plymouthd" ||
+        fail "custom Plymouth theme writer exits 0"
+      [[ $(cat "$ns_dir/shutdown.png") == "custom-shutdown-icon" ]] ||
+        fail "custom Plymouth theme leaves shutdown.png untouched"
+      grep -qx 'accent=#e68e0d' "$ns_dir/colors" ||
+        fail "custom Plymouth theme still writes login colors"
+      pass "custom Plymouth theme writer updates colors and leaves shutdown.png alone"
+
+      if sudo -n chattr +i "$ns_dir/shutdown.png" 2>/dev/null || chattr +i "$ns_dir/shutdown.png" 2>/dev/null; then
+        run_in_ns_with_plymouth 1a1b26 c0caf5 205ea6 f7768e "$custom_plymouthd" ||
+          fail "custom Plymouth theme writer succeeds when shutdown.png is immutable"
+        [[ $(cat "$ns_dir/shutdown.png") == "custom-shutdown-icon" ]] ||
+          fail "immutable custom shutdown.png stays unchanged"
+        grep -qx 'accent=#205ea6' "$ns_dir/colors" ||
+          fail "immutable custom shutdown.png still allows color updates"
+        sudo -n chattr -i "$ns_dir/shutdown.png" 2>/dev/null || chattr -i "$ns_dir/shutdown.png" || true
+        pass "custom Plymouth theme writer succeeds when shutdown.png is locked with chattr +i"
+      else
+        skip "chattr +i unavailable; skipping immutable shutdown.png check"
+      fi
+
+      run_in_ns_with_plymouth 1a1b26 c0caf5 205ea6 f7768e "$custom_plymouthd" ||
+        fail "repeated custom Plymouth theme writer run exits 0"
+      [[ $(cat "$ns_dir/shutdown.png") == "custom-shutdown-icon" ]] ||
+        fail "repeated custom Plymouth theme writer run leaves shutdown.png alone"
+      pass "custom Plymouth theme writer runs are idempotent"
+
+      printf '[Daemon]\nTheme=omarchy\n' >"$test_tmp/omarchy-plymouthd.conf"
+      run_in_ns_with_plymouth 1a1b26 c0caf5 e68e0d f7768e "$test_tmp/omarchy-plymouthd.conf" ||
+        fail "Theme=omarchy writer run exits 0"
+      cmp -s "$icon_amber" "$ns_dir/shutdown.png" ||
+        fail "Theme=omarchy still writes the Omarchy shutdown icon"
+      pass "Theme=omarchy still publishes shutdown.png"
+    else
+      skip "/etc/plymouth/plymouthd.conf missing; skipping custom Plymouth theme writer test"
+    fi
   else
     skip "/var/lib/omarchy/login or $ns_esp missing; skipping real shutdown.png publishing test"
   fi

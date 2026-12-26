@@ -97,6 +97,45 @@ publish_shutdown_icon() {
   staged=""
 }
 
+# Plymouth reads Theme from [Daemon] in plymouthd.conf. A missing file, missing
+# [Daemon] group, or missing Theme= keeps Omarchy's shutdown icon updates, which
+# is the historical default. Any other Theme leaves that icon alone. The path is
+# fixed: this command runs as root and never takes a config path from the caller.
+plymouth_theme_is_omarchy() {
+  local conf=/etc/plymouth/plymouthd.conf
+  local line group="" key value theme=""
+  [[ -f $conf ]] || return 0
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -z $line || $line == \#* ]] && continue
+
+    if [[ $line == \[* ]]; then
+      group=${line#\[}
+      group=${group%%]*}
+      group=${group#"${group%%[![:space:]]*}"}
+      group=${group%"${group##*[![:space:]]}"}
+      continue
+    fi
+
+    [[ $group == "Daemon" && $line == *=* ]] || continue
+
+    key=${line%%=*}
+    value=${line#*=}
+    key=${key%"${key##*[![:space:]]}"}
+    key=${key#"${key%%[![:space:]]*}"}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    if [[ $key == "Theme" ]]; then
+      theme=$value
+    fi
+  done <"$conf"
+
+  [[ -z $theme || $theme == "omarchy" ]]
+}
+
 # Resolves the partition where the UKIs and so systemd-stub live. On
 # systemd-boot it is $BOOT as omarchy-boot-partitions names it for
 # omarchy-boot-switch and omarchy-boot-sync, and nothing where that can't be
@@ -155,15 +194,18 @@ mapfile -t backends < <(omarchy-boot-backend --managed 2>/dev/null || true)
 write_esp_credentials /etc/default/limine "${backends[@]}" || failed=1
 
 install -d -m 0755 -o root -g root "$SYSTEM_DIR"
-if ! publish_shutdown_icon "$3" "$SYSTEM_DIR/shutdown.png"; then
-  echo "omarchy-theme-set-splash-colors: cannot write $SYSTEM_DIR/shutdown.png" >&2
-  failed=1
+if plymouth_theme_is_omarchy; then
+  if ! publish_shutdown_icon "$3" "$SYSTEM_DIR/shutdown.png"; then
+    echo "omarchy-theme-set-splash-colors: cannot write $SYSTEM_DIR/shutdown.png" >&2
+    failed=1
+  fi
 fi
 
 # The login screen's copy goes last. omarchy-theme-set-splash skips this command
-# while that copy holds the theme's colors and the shutdown icon exists, so it
-# says when the boot splash's copy or the shutdown icon did not take them, and
-# the next theme change writes everything again.
+# while that copy holds the theme's colors and either Plymouth is using a custom
+# theme or the shutdown icon exists, so it says when the boot splash's copy or
+# Omarchy's shutdown icon did not take them, and the next theme change writes
+# everything again.
 if (( failed )); then
   colors+=$'\n'"# The boot splash or shutdown copy did not take these colors."
 fi

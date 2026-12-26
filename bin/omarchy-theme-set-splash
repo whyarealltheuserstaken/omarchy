@@ -9,6 +9,7 @@
 # omarchy-theme-set-splash-colors does.
 SYSTEM_COPY=${OMARCHY_SPLASH_COLORS_PATH:-/var/lib/omarchy/login/colors}
 SHUTDOWN_ICON=${SYSTEM_COPY%/*}/shutdown.png
+PLYMOUTHD_CONF=${OMARCHY_PLYMOUTHD_CONF:-/etc/plymouth/plymouthd.conf}
 
 # These are the machine's, and the passwordless grant to write them
 # (etc/sudoers.d/omarchy-theme-splash) is wheel's. Anyone else would be asked to
@@ -16,6 +17,43 @@ SHUTDOWN_ICON=${SYSTEM_COPY%/*}/shutdown.png
 if (( EUID != 0 )) && [[ " $(id -Gn) " != *" wheel "* ]]; then
   exit 0
 fi
+
+# Plymouth reads Theme from [Daemon] in plymouthd.conf. A missing file, missing
+# [Daemon] group, or missing Theme= keeps Omarchy's shutdown icon updates, which
+# is the historical default. Any other Theme leaves that icon alone.
+plymouth_theme_is_omarchy() {
+  local conf=$1 line group="" key value theme=""
+  [[ -f $conf ]] || return 0
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -z $line || $line == \#* ]] && continue
+
+    if [[ $line == \[* ]]; then
+      group=${line#\[}
+      group=${group%%]*}
+      group=${group#"${group%%[![:space:]]*}"}
+      group=${group%"${group##*[![:space:]]}"}
+      continue
+    fi
+
+    [[ $group == "Daemon" && $line == *=* ]] || continue
+
+    key=${line%%=*}
+    value=${line#*=}
+    key=${key%"${key##*[![:space:]]}"}
+    key=${key#"${key%%[![:space:]]*}"}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    if [[ $key == "Theme" ]]; then
+      theme=$value
+    fi
+  done <"$conf"
+
+  [[ -z $theme || $theme == "omarchy" ]]
+}
 
 declare -A palette=()
 while IFS=$'\t' read -r key value; do
@@ -51,10 +89,13 @@ error=$(hex splash_error red f7768e)
 # place: this must match what the writer writes (omarchy-theme-set-splash-colors),
 # or every theme change writes again. The writer adds a line when the boot
 # splash's copy or the shutdown icon did not take them, so they are written
-# again.
+# again. A custom Plymouth theme does not use Omarchy's shutdown icon, so that
+# file is not required for the skip.
 expected="background=#$background"$'\n'"foreground=#$foreground"$'\n'"accent=#$accent"$'\n'"error=#$error"
-if [[ -f $SYSTEM_COPY && -f $SHUTDOWN_ICON && $(<"$SYSTEM_COPY") == "$expected" ]]; then
-  exit 0
+if [[ -f $SYSTEM_COPY && $(<"$SYSTEM_COPY") == "$expected" ]]; then
+  if ! plymouth_theme_is_omarchy "$PLYMOUTHD_CONF" || [[ -f $SHUTDOWN_ICON ]]; then
+    exit 0
+  fi
 fi
 
 exec omarchy-theme-set-splash-colors "$background" "$foreground" "$accent" "$error"
