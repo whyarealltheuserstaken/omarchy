@@ -102,6 +102,51 @@ HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp" PATH="$tmp/bin:$ROOT/bin:$PATH" "$ROOT/b
   fail "omarchy-display-text-size reset clears base-size in symlinked shell.toml" "$(<"$tmp/dots/shell.toml")"
 pass "omarchy-display-text-size preserves symlinked shell and terminal configs"
 
+# `[font]# comment` is valid TOML. Read, set, and reset must treat it as [font]
+# rather than reporting the default, appending a second table, or leaving the
+# original override in place.
+mkdir -p "$tmp/comment-home/.config/omarchy"
+comment_shell="$tmp/comment-home/.config/omarchy/shell.toml"
+printf '[other]\nkeep = 1\n\n[font]# large\nbase-size = 14 # px\nfamily = "Keep"\n\n[bar]\nsize = 26\n' >"$comment_shell"
+comment_size() {
+  HOME="$tmp/comment-home" XDG_RUNTIME_DIR="$tmp" PATH="$tmp/bin:$ROOT/bin:$PATH" \
+    "$ROOT/bin/omarchy-display-text-size" "$@"
+}
+comment_read=$(comment_size)
+[[ $comment_read == "text size: 14 px"* ]] ||
+  fail "omarchy-display-text-size reads base-size under [font]# comment" "$comment_read"
+comment_size 16 >/dev/null
+python3 -c 'import tomllib,sys; tomllib.load(open(sys.argv[1],"rb"))' "$comment_shell" ||
+  fail "setting text size keeps shell.toml valid when [font] has a touching comment" "$(<"$comment_shell")"
+grep -Fxq 'base-size = 16' "$comment_shell" ||
+  fail "omarchy-display-text-size updates base-size under [font]# comment" "$(<"$comment_shell")"
+grep -Fxq '[font]# large' "$comment_shell" ||
+  fail "omarchy-display-text-size keeps the [font]# comment header" "$(<"$comment_shell")"
+grep -Fxq 'family = "Keep"' "$comment_shell" ||
+  fail "omarchy-display-text-size keeps other [font] keys under a touching comment" "$(<"$comment_shell")"
+grep -Fxq '[other]' "$comment_shell" ||
+  fail "omarchy-display-text-size keeps sections around [font]# comment" "$(<"$comment_shell")"
+grep -Fxq '[bar]' "$comment_shell" ||
+  fail "omarchy-display-text-size keeps sections around [font]# comment" "$(<"$comment_shell")"
+font_headers=$(grep -c '^\[font\]' "$comment_shell" || true)
+(( font_headers == 1 )) ||
+  fail "omarchy-display-text-size does not duplicate [font] when a comment touches the header" "$(<"$comment_shell")"
+comment_size 16 >/dev/null
+base_size_lines=$(grep -c '^base-size = 16$' "$comment_shell" || true)
+(( base_size_lines == 1 )) ||
+  fail "omarchy-display-text-size set is idempotent under [font]# comment" "$(<"$comment_shell")"
+comment_size reset >/dev/null
+! grep -q 'base-size' "$comment_shell" ||
+  fail "omarchy-display-text-size reset clears base-size under [font]# comment" "$(<"$comment_shell")"
+grep -Fxq '[font]# large' "$comment_shell" ||
+  fail "omarchy-display-text-size reset keeps the [font]# comment header" "$(<"$comment_shell")"
+grep -Fxq 'family = "Keep"' "$comment_shell" ||
+  fail "omarchy-display-text-size reset keeps other [font] keys under a touching comment" "$(<"$comment_shell")"
+comment_size reset >/dev/null
+! grep -q 'base-size' "$comment_shell" ||
+  fail "omarchy-display-text-size reset is idempotent under [font]# comment" "$(<"$comment_shell")"
+pass "omarchy-display-text-size handles a [font] header with a touching comment"
+
 # Clipboard helpers fail cleanly on missing --history-index value instead of looping.
 for helper in omarchy-clipboard-open omarchy-clipboard-paste-text; do
   if timeout 2s "$ROOT/bin/$helper" --history-index >/dev/null 2>&1; then
