@@ -39,10 +39,18 @@ fi
 # An SSH caller needs the display that belongs to the Hyprland instance it restarts.
 display_socket=${WAYLAND_DISPLAY:-}
 [[ $display_socket == /* ]] || display_socket="$runtime_dir/$display_socket"
+
+# SSH or a TTY with neither a Hyprland instance nor a display has no shell to
+# restart. Querying hyprctl then yields empty-instance output that jq cannot
+# parse, and the launch wait stalls for a compositor that is not running.
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} && ! -S $display_socket ]]; then
+  exit 0
+fi
+
 if [[ ! -S $display_socket ]]; then
   unset WAYLAND_DISPLAY
   display=$(hyprctl instances -j 2>/dev/null | jq -r --arg instance "${HYPRLAND_INSTANCE_SIGNATURE:-}" \
-    '.[] | select(.instance == $instance) | .wl_socket // empty')
+    '.[] | select(.instance == $instance) | .wl_socket // empty' 2>/dev/null)
   [[ -n $display && -S $runtime_dir/$display ]] && export WAYLAND_DISPLAY=$display
 fi
 

@@ -140,7 +140,8 @@ if [[ ${1:-} == "instances" && ${2:-} == "-j" ]]; then
     printf '[{"instance":"other-session","wl_socket":"wayland-2"},{"instance":"%s","wl_socket":"wayland-1"}]\n' \
       "${HYPRLAND_INSTANCE_SIGNATURE:-restart-test}"
   else
-    printf '[]\n'
+    # Hyprland 0.57 with zero instances emits a lone closing bracket, not [].
+    printf '\n]\n'
   fi
 elif [[ ${1:-} == "-j" && ${2:-} == "monitors" ]]; then
   # Hyprland reports an active session lock as a reason the monitor cannot hand
@@ -463,9 +464,36 @@ restart_pid_one=""
 grep -F ' display=wayland-1' "$cover_log" >/dev/null || fail "the SSH cover renders on the session's recovered display" "$(cat "$cover_log")"
 pass "restart over SSH recovers the display and keeps holding the cover"
 
+# SSH into a logged-out or headless host has no Hyprland instance. Restarting
+# the shell must exit cleanly instead of parsing empty hyprctl JSON and waiting
+# for a compositor that is not running.
+runtime_dir_no_hyprland="$test_tmp/runtime-no-hyprland"
+mkdir -p "$runtime_dir_no_hyprland"
+: >"$cover_log"
+: >"$dispatch_log"
+: >"$restart_log"
+sleep 30 &
+restart_pid_one=$!
+printf '%s\n' "$restart_pid_one" >"$restart_state"
+
+no_hyprland_status=0
+no_hyprland_output=$(restart_with_test_display "$runtime_dir_no_hyprland" 5 2>&1) || no_hyprland_status=$?
+
+(( no_hyprland_status == 0 )) || fail "restart with no Hyprland instance exits cleanly (status $no_hyprland_status)" "$no_hyprland_output"
+[[ $no_hyprland_output != *"jq: parse error"* ]] || fail "restart with no Hyprland instance does not print a jq parse error" "$no_hyprland_output"
+[[ $no_hyprland_output != *"did not become ready"* ]] || fail "restart with no Hyprland instance does not wait for a missing shell" "$no_hyprland_output"
+[[ ! -s $dispatch_log ]] || fail "restart with no Hyprland instance does not dispatch a shell launch" "$(cat "$dispatch_log")"
+[[ ! -s $restart_log ]] || fail "restart with no Hyprland instance does not stop or launch Quickshell" "$(cat "$restart_log")"
+[[ ! -s $cover_log ]] || fail "restart with no Hyprland instance does not start the restart cover" "$(cat "$cover_log")"
+kill -0 "$restart_pid_one" 2>/dev/null || fail "restart with no Hyprland instance does not stop a leftover shell process"
+kill "$restart_pid_one" 2>/dev/null || true
+wait "$restart_pid_one" 2>/dev/null || true
+restart_pid_one=""
+pass "restart with no Hyprland instance exits cleanly"
+
 # Without a display, the restart should reach the launch and report its readiness failure.
 runtime_dir_headless="$test_tmp/runtime-headless"
-mkdir -p "$runtime_dir_headless"
+mkdir -p "$runtime_dir_headless/hypr/restart-test"
 : >"$cover_log"
 : >"$dispatch_log"
 sleep 30 &
@@ -479,6 +507,7 @@ wait "$restart_pid_one" 2>/dev/null || true
 restart_pid_one=""
 (( headless_status == 1 )) || fail "headless restart reports a readiness error (status $headless_status)" "$headless_output"
 [[ $headless_output == *"Omarchy shell did not become ready after restart."* ]] || fail "headless restart reports why it failed" "$headless_output"
+[[ $headless_output != *"jq: parse error"* ]] || fail "headless restart does not print a jq parse error" "$headless_output"
 grep -F 'hl.dsp.exec_cmd("omarchy-launch-shell")' "$dispatch_log" >/dev/null || fail "headless restart dispatches the shell launch"
 [[ ! -s $cover_log ]] || fail "restart with no display does not start the restart cover" "$(cat "$cover_log")"
 pass "restart with no display skips the cover and still dispatches the shell launch"
